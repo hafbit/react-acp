@@ -80,12 +80,6 @@ export function buildSessionRequest(
     if (server.type === "sse" && capabilities?.mcpCapabilities?.sse !== true) {
       throw new AcpCapabilityError("MCP SSE transport");
     }
-    if (server.type === "acp") {
-      throw new AcpCapabilityError(
-        "MCP ACP transport",
-        "The ACP MCP transport is UNSTABLE and is not enabled by react-acp.",
-      );
-    }
   }
   return {
     cwd: workspace.cwd,

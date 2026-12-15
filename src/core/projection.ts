@@ -118,9 +118,21 @@ const normalizeObject = (value: unknown): Record<string, unknown> =>
 
 const normalizeToolContent = (content: readonly ToolCallContent[] | null | undefined) =>
   content?.map((part) => {
-    if (part.type === "diff") return { ...part, type: "diff" };
-    if (part.type === "terminal") return { ...part, type: "terminal" };
-    return { type: "content", content: part.content };
+    switch (part.type) {
+      case "diff":
+      case "terminal":
+      case "session":
+        return { ...part };
+
+      case "content":
+        return {
+          type: "content" as const,
+          content: part.content,
+        };
+
+      default:
+        return part;
+    }
   });
 
 function projectTool(tool: AcpToolCallRecord): ProjectedPart {
