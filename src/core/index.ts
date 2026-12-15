@@ -11,4 +11,5 @@ export * from "./state";
 export * from "./projection";
 export * from "./serialize";
 export * from "./sdk-adapter";
+export * from "./sdk-v2-adapter";
 export * from "./controller";

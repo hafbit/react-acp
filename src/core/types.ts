@@ -45,6 +45,7 @@ import type {
   WaitForTerminalExitResponse,
   WriteTextFileRequest,
 } from "@agentclientprotocol/sdk";
+import type * as AcpV2 from "@agentclientprotocol/sdk/experimental/v2";
 import type {
   AssistantRuntime,
   ExternalStoreSharedOptions,
@@ -353,6 +354,8 @@ export type AcpSessionState = {
 
 /** Complete connection and session repository managed by one ACP controller. */
 export type AcpThreadState = {
+  /** Protocol version selected for this connection, when initialized. */
+  protocolVersion?: 1 | 2;
   /** Current connection lifecycle status. */
   connectionStatus: AcpConnectionStatus;
   /** Latest connection failure. */
@@ -371,6 +374,12 @@ export type AcpThreadState = {
   preparedSessionId?: string;
   /** Session projected as the active assistant-ui thread. */
   activeSessionId?: string;
+  /** Version-specific ACP v2 state; never projected through the v1 reducer. */
+  v2?: {
+    initializeResponse: AcpV2.InitializeResponse;
+    sessions: readonly AcpV2.SessionInfo[];
+    rawNotifications: readonly AcpV2.UpdateSessionNotification[];
+  };
 };
 
 /** Event union consumed by {@link reduceAcpThreadState}. */
@@ -511,12 +520,16 @@ export type AcpPermissionsHookState = {
 export type AcpRuntimeOptions = ExternalStoreSharedOptions & {
   /** Provider identity: ACP stream factory or custom adapter. Rebuild with a React key to change. */
   connection: AcpConnectionSource;
+  /** ACP protocol version to request. Defaults to v1; v2 remains opt-in. */
+  protocolVersion?: 1 | 2;
   /** Provider identity: workspace supplied to session operations. Rebuild with a React key to change. */
   workspace: AcpWorkspace;
   /** Provider identity: host services exposed to the agent. Rebuild with a React key to change. */
   clientServices?: AcpClientServices;
   /** Provider identity: additional client capabilities. Rebuild with a React key to change. */
   clientCapabilities?: ClientCapabilities;
+  /** ACP v2 client capabilities, sent only when `protocolVersion` is 2. */
+  v2ClientCapabilities?: AcpV2.ClientCapabilities;
   /** Provider identity: application-owned interpretation of opaque ACP extensions. */
   extensions?: AcpRuntimeExtensionAdapter;
   /** Controlled ACP session ID to select after connection. */

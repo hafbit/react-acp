@@ -340,6 +340,7 @@ export function reduceAcpThreadState(
     case "connection.initialized":
       return {
         ...state,
+        protocolVersion: 1,
         initializeResponse: event.response,
         capabilities: event.response.agentCapabilities,
         authMethods: event.response.authMethods ?? [],

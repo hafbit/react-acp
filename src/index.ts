@@ -20,4 +20,5 @@ export {
   useAcpUsage,
 } from "./hooks";
 export * from "./core/types";
+export * from "./core/sdk-v2-adapter";
 export * from "./primitives/index";

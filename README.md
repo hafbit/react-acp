@@ -44,6 +44,8 @@ export function AcpProvider({ children }: { children: React.ReactNode }) {
 
 `connection`、`workspace`、`clientServices`、`clientCapabilities` 和 `clientInfo` 是 Provider 的身份配置。切换 Agent 或 Workspace 时用 React `key` 重建 Provider；`threadId` 是标准受控属性，`onError`、`onThreadIdChange` 等回调可动态更新：
 
+ACP v1 remains the default. Opt into v2 initialization and session lifecycle with `protocolVersion: 2`; v1-only agents are retried on a fresh v1 connection after negotiation. `v2ClientCapabilities` controls the capabilities advertised by the v2 client. This phase retains raw v2 session notifications but does not yet project them into assistant-ui. Authentication, prompt turns, permissions, terminals, session modes/configuration and v2 MCP server configuration report an unsupported-operation error.
+
 ```tsx
 function AgentRuntime({ agent, workspace, children }: Props) {
   return (

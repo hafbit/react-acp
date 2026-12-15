@@ -8,11 +8,13 @@ import {
   type SessionInfo,
   type SessionNotification,
 } from "@agentclientprotocol/sdk";
+import type * as AcpV2 from "@agentclientprotocol/sdk/experimental/v2";
 import type { AppendMessage } from "@assistant-ui/react";
 import { REACT_ACP_VERSION } from "../version";
 import { AcpCapabilityError, AcpError } from "./errors";
 import { toError } from "./internal-errors";
 import { SdkAcpClientAdapter } from "./sdk-adapter";
+import { SdkAcpV2ClientAdapter, type AcpV2ClientConnection } from "./sdk-v2-adapter";
 import {
   createAcpSessionState,
   createAcpThreadState,
@@ -115,11 +117,43 @@ const echoRelation = (
   return "equal";
 };
 
+const isV2InitializationShapeMismatch = (error: unknown): boolean =>
+  error instanceof Error && error.name === "ZodError";
+
+const v2WorkspaceRequest = (
+  workspace: AcpRuntimeOptions["workspace"],
+  capabilities: AcpV2.AgentCapabilities | undefined,
+): AcpV2.NewSessionRequest => {
+  if (workspace.mcpServers?.length) {
+    throw new AcpError(
+      "ACP_V2_UNSUPPORTED_OPERATION",
+      "ACP v2 MCP server configuration is not supported in this phase.",
+    );
+  }
+  if (
+    workspace.additionalDirectories?.length &&
+    capabilities?.session?.additionalDirectories == null
+  ) {
+    throw new AcpError(
+      "ACP_V2_UNSUPPORTED_OPERATION",
+      "The ACP v2 agent does not advertise additional workspace directories.",
+    );
+  }
+  return {
+    cwd: workspace.cwd,
+    ...(workspace.additionalDirectories?.length
+      ? { additionalDirectories: [...workspace.additionalDirectories] }
+      : {}),
+  };
+};
+
 /** Owns one ACP connection and the protocol-authoritative session repository. */
 export class AcpThreadController {
   private state = createAcpThreadState();
   private readonly listeners = new Set<() => void>();
   private connection?: AcpClientConnection;
+  private v2Connection?: AcpV2ClientConnection;
+  private pendingV2Notifications: AcpV2.UpdateSessionNotification[] = [];
   private abortController?: AbortController;
   private connectPromise?: Promise<void>;
   private readonly permissionWaiters = new Map<string, PermissionWaiter>();
@@ -243,6 +277,17 @@ export class AcpThreadController {
     this.dispatch({ type: "connection.status", status: "connecting" });
 
     try {
+      if (this.options.protocolVersion === 2) {
+        if (this.options.connection.type !== "stream") {
+          throw new AcpError(
+            "ACP_V2_CUSTOM_ADAPTER_UNSUPPORTED",
+            "ACP v2 requires a stream connection in this phase; the existing custom adapter remains available for v1.",
+          );
+        }
+        await this.connectV2OrFallback(generation, abortController);
+        return;
+      }
+
       const services = this.options.clientServices;
       const connection = await this.adapter.connect({
         signal: abortController.signal,
@@ -324,6 +369,160 @@ export class AcpThreadController {
     }
   }
 
+  private async connectV2OrFallback(
+    generation: number,
+    abortController: AbortController,
+  ): Promise<void> {
+    const source = this.options.connection;
+    if (source.type !== "stream") return;
+    const v2Adapter = new SdkAcpV2ClientAdapter(
+      source.createStream,
+      this.options.clientInfo?.name ?? "react-acp",
+    );
+    const connection = await v2Adapter.connect(abortController.signal, (notification) => {
+      if (generation !== this.connectionGeneration) return;
+      const v2 = this.state.v2;
+      if (!v2) {
+        this.pendingV2Notifications.push(notification);
+        return;
+      }
+      this.state = {
+        ...this.state,
+        v2: { ...v2, rawNotifications: [...v2.rawNotifications, notification] },
+      };
+      for (const listener of this.listeners) listener();
+    });
+    this.v2Connection = connection;
+    connection.signal.addEventListener(
+      "abort",
+      () => {
+        if (!this.disposed && generation === this.connectionGeneration) {
+          this.v2Connection = undefined;
+          this.dispatch({ type: "connection.status", status: "closed" });
+        }
+      },
+      { once: true },
+    );
+
+    let response: AcpV2.InitializeResponse;
+    try {
+      response = await connection.initialize({
+        protocolVersion: 2,
+        info: {
+          name: this.options.clientInfo?.name ?? "react-acp",
+          version: this.options.clientInfo?.version ?? REACT_ACP_VERSION,
+        },
+        capabilities: this.options.v2ClientCapabilities ?? {},
+      });
+    } catch (error) {
+      connection.close(error);
+      this.v2Connection = undefined;
+      if (!isV2InitializationShapeMismatch(error)) throw error;
+      if (generation !== this.connectionGeneration || abortController.signal.aborted) {
+        throw new AcpError("ACP_DISCONNECTED", "ACP v2 negotiation was aborted.", error);
+      }
+      await this.connectV1OnFreshStream(generation, abortController);
+      return;
+    }
+
+    if (generation !== this.connectionGeneration || abortController.signal.aborted) {
+      connection.close(abortController.signal.reason);
+      throw new AcpError("ACP_DISCONNECTED", "ACP v2 connection was aborted.");
+    }
+    if (response.protocolVersion !== 2) {
+      connection.close();
+      this.v2Connection = undefined;
+      throw new AcpError(
+        "ACP_PROTOCOL_VERSION",
+        `Unsupported ACP protocol version ${response.protocolVersion}`,
+      );
+    }
+    this.state = {
+      ...this.state,
+      protocolVersion: 2,
+      v2: {
+        initializeResponse: response,
+        sessions: [],
+        rawNotifications: this.pendingV2Notifications,
+      },
+      connectionStatus: response.authMethods?.length ? "auth-required" : "ready",
+      connectionError: undefined,
+    };
+    this.pendingV2Notifications = [];
+    for (const listener of this.listeners) listener();
+    if (!response.authMethods?.length && response.capabilities?.session != null) {
+      await this.refreshSessions();
+    }
+  }
+
+  private async connectV1OnFreshStream(
+    generation: number,
+    abortController: AbortController,
+  ): Promise<void> {
+    const services = this.options.clientServices;
+    const connection = await new SdkAcpClientAdapter(
+      this.options.connection.type === "stream"
+        ? this.options.connection.createStream
+        : () => {
+            throw new AcpError("ACP_DISCONNECTED", "A stream connection is required for fallback.");
+          },
+      this.options.clientInfo?.name ?? "react-acp",
+    ).connect({
+      signal: abortController.signal,
+      handlers: {
+        sessionUpdate: (notification) => this.handleSessionUpdate(generation, notification),
+        requestPermission: (request, signal) => this.waitForPermission(request, signal),
+        ...(services?.fileSystem?.readTextFile
+          ? { readTextFile: services.fileSystem.readTextFile }
+          : {}),
+        ...(services?.fileSystem?.writeTextFile
+          ? { writeTextFile: services.fileSystem.writeTextFile }
+          : {}),
+        ...(hasCompleteTerminalServices(services?.terminal) ? { terminal: services.terminal } : {}),
+      },
+    });
+    if (generation !== this.connectionGeneration) {
+      connection.close();
+      throw new AcpError("ACP_DISCONNECTED", "ACP fallback connection was superseded.");
+    }
+    this.connection = connection;
+    connection.signal.addEventListener(
+      "abort",
+      () => {
+        if (!this.disposed && generation === this.connectionGeneration) {
+          this.connection = undefined;
+          this.attachedSessions.clear();
+          this.dispatch({ type: "connection.status", status: "closed" });
+        }
+      },
+      { once: true },
+    );
+    const response = await connection.initialize({
+      protocolVersion: PROTOCOL_VERSION,
+      clientCapabilities: buildClientCapabilities(services, this.options.clientCapabilities),
+      clientInfo: this.options.clientInfo ?? {
+        name: "react-acp",
+        version: REACT_ACP_VERSION,
+      },
+    });
+    if (response.protocolVersion !== PROTOCOL_VERSION) {
+      connection.close();
+      this.connection = undefined;
+      throw new AcpError(
+        "ACP_PROTOCOL_VERSION",
+        `Unsupported ACP protocol version ${response.protocolVersion}`,
+      );
+    }
+    this.state = { ...this.state, protocolVersion: 1, v2: undefined };
+    this.dispatch({ type: "connection.initialized", response });
+    const authenticationRequired = await this.isAuthenticationRequired(connection, response);
+    this.dispatch({
+      type: "connection.status",
+      status: authenticationRequired ? "auth-required" : "ready",
+    });
+    if (!authenticationRequired) await this.afterAuthentication(generation);
+  }
+
   /** Closes the current connection and starts a fresh initialization. */
   async reconnect(): Promise<void> {
     this.disconnectTransport();
@@ -332,6 +531,7 @@ export class AcpThreadController {
 
   /** Authenticates with an advertised method and completes session setup. */
   async authenticate(methodId: string): Promise<void> {
+    this.assertV1Protocol("authentication");
     const generation = this.connectionGeneration;
     const connection = this.requireConnection();
     await connection.authenticate(methodId);
@@ -342,6 +542,7 @@ export class AcpThreadController {
 
   /** Logs out when the agent advertises the ACP logout capability. */
   async logout(): Promise<void> {
+    this.assertV1Protocol("logout");
     if (!hasAgentCapability(this.state.capabilities, "logout")) {
       throw new AcpCapabilityError("logout");
     }
@@ -392,6 +593,39 @@ export class AcpThreadController {
 
   /** Loads every page of the agent's session list into local state. */
   async refreshSessions(): Promise<void> {
+    if (this.v2Connection) {
+      this.assertV2SessionsSupported();
+      const generation = this.connectionGeneration;
+      const sessions: AcpV2.SessionInfo[] = [];
+      let cursor: string | undefined;
+      do {
+        const response = await this.runAgentRequest(() =>
+          this.requireV2Connection().listSessions(cursor !== undefined ? { cursor } : {}),
+        );
+        if (generation !== this.connectionGeneration) return;
+        sessions.push(...response.sessions);
+        cursor = response.nextCursor ?? undefined;
+      } while (cursor !== undefined);
+      const activeSessionId = this.state.activeSessionId;
+      const nextSessions: Record<string, (typeof this.state.sessions)[string]> = {};
+      for (const session of sessions) {
+        nextSessions[session.sessionId] =
+          this.state.sessions[session.sessionId] ?? createAcpSessionState(session.sessionId);
+      }
+      if (activeSessionId && this.state.sessions[activeSessionId]) {
+        nextSessions[activeSessionId] = this.state.sessions[activeSessionId];
+      }
+      this.state = {
+        ...this.state,
+        sessions: nextSessions,
+        sessionOrder: sessions
+          .map(({ sessionId }) => sessionId)
+          .filter((sessionId) => sessionId !== this.state.preparedSessionId),
+        v2: { ...this.state.v2!, sessions },
+      };
+      for (const listener of this.listeners) listener();
+      return;
+    }
     const generation = this.connectionGeneration;
     const connection = this.requireConnection();
     const sessions: SessionInfo[] = [];
@@ -410,6 +644,39 @@ export class AcpThreadController {
 
   /** Creates, attaches, and selects a new ACP session. */
   async createSession(): Promise<string> {
+    if (this.v2Connection) {
+      this.assertV2SessionsSupported();
+      const token = ++this.selectionGeneration;
+      const generation = this.connectionGeneration;
+      const request = v2WorkspaceRequest(
+        this.options.workspace,
+        this.state.v2?.initializeResponse.capabilities,
+      );
+      const response = await this.runAgentRequest(() =>
+        this.requireV2Connection().newSession(request),
+      );
+      if (generation !== this.connectionGeneration) {
+        throw new AcpError("ACP_DISCONNECTED", "ACP connection changed while creating a session.");
+      }
+      this.attachedSessions.add(response.sessionId);
+      this.state = {
+        ...this.state,
+        v2: {
+          ...this.state.v2!,
+          sessions: [
+            { sessionId: response.sessionId, cwd: this.options.workspace.cwd },
+            ...this.state.v2!.sessions.filter(({ sessionId }) => sessionId !== response.sessionId),
+          ],
+        },
+      };
+      this.dispatch({ type: "session.attached", sessionId: response.sessionId });
+      if (token === this.selectionGeneration) {
+        this.dispatch({ type: "session.selected", sessionId: response.sessionId });
+        this.settledActiveSessionId = response.sessionId;
+        this.options.onThreadIdChange?.(response.sessionId);
+      }
+      return response.sessionId;
+    }
     const token = ++this.selectionGeneration;
     const generation = this.connectionGeneration;
     const response = await this.runAgentRequest(() =>
@@ -468,6 +735,38 @@ export class AcpThreadController {
 
     const token = ++this.selectionGeneration;
     const generation = this.connectionGeneration;
+    if (this.v2Connection) {
+      this.assertV2SessionsSupported();
+      const request = v2WorkspaceRequest(
+        this.options.workspace,
+        this.state.v2?.initializeResponse.capabilities,
+      );
+      const response = await this.runAgentRequest(() =>
+        this.requireV2Connection().newSession(request),
+      );
+      if (generation !== this.connectionGeneration) {
+        throw new AcpError("ACP_DISCONNECTED", "ACP connection changed while preparing a session.");
+      }
+      this.dispatch({ type: "session.preparing", sessionId: response.sessionId });
+      this.attachedSessions.add(response.sessionId);
+      this.dispatch({ type: "session.attached", sessionId: response.sessionId });
+      if (token === this.selectionGeneration) {
+        this.dispatch({ type: "session.selected", sessionId: response.sessionId });
+        this.settledActiveSessionId = response.sessionId;
+      }
+      this.state = {
+        ...this.state,
+        v2: {
+          ...this.state.v2!,
+          sessions: [
+            { sessionId: response.sessionId, cwd: this.options.workspace.cwd },
+            ...this.state.v2!.sessions.filter(({ sessionId }) => sessionId !== response.sessionId),
+          ],
+        },
+      };
+      this.options.onPreparedSessionIdChange?.(response.sessionId);
+      return response.sessionId;
+    }
     const response = await this.runAgentRequest(() =>
       this.requireConnection().newSession(
         buildSessionRequest(this.options.workspace, this.state.capabilities),
@@ -563,6 +862,44 @@ export class AcpThreadController {
     options: Pick<SelectSessionOptions, "method">,
   ): Promise<void> {
     const generation = this.connectionGeneration;
+    if (this.v2Connection) {
+      this.assertV2SessionsSupported();
+      const existing = this.state.v2?.sessions.find((session) => session.sessionId === sessionId);
+      const base = v2WorkspaceRequest(
+        {
+          cwd: existing?.cwd ?? this.options.workspace.cwd,
+          additionalDirectories: this.options.workspace.additionalDirectories,
+        },
+        this.state.v2?.initializeResponse.capabilities,
+      );
+      this.dispatch({ type: "session.loading", sessionId, clearHistory: true });
+      this.loadingSessions.add(sessionId);
+      try {
+        await this.runAgentRequest(() =>
+          this.requireV2Connection().resumeSession({
+            ...base,
+            sessionId,
+            replayFrom: { type: "start" },
+          }),
+        );
+        if (generation !== this.connectionGeneration) {
+          throw new AcpError(
+            "ACP_DISCONNECTED",
+            "ACP connection changed while resuming a session.",
+          );
+        }
+        this.attachedSessions.add(sessionId);
+        this.dispatch({ type: "session.attached", sessionId });
+      } catch (error) {
+        if (generation === this.connectionGeneration) {
+          this.dispatch({ type: "session.attach_failed", sessionId, error });
+        }
+        throw error;
+      } finally {
+        this.loadingSessions.delete(sessionId);
+      }
+      return;
+    }
     const connection = this.requireConnection();
     const snapshot = this.state.sessions[sessionId] ?? createAcpSessionState(sessionId);
     const base = buildSessionRequest(this.options.workspace, this.state.capabilities);
@@ -617,6 +954,7 @@ export class AcpThreadController {
 
   /** Permanently deletes a session when the agent advertises support. */
   async deleteSession(sessionId: string): Promise<void> {
+    this.assertV1Protocol("session deletion");
     this.assertSessionWritable(sessionId);
     if (!hasAgentCapability(this.state.capabilities, "delete")) {
       throw new AcpCapabilityError("session/delete");
@@ -643,6 +981,19 @@ export class AcpThreadController {
 
   /** Closes a session without deleting its cached history. */
   async closeSession(sessionId: string): Promise<void> {
+    if (this.v2Connection) {
+      this.assertV2SessionsSupported();
+      await this.runAgentRequest(() => this.requireV2Connection().closeSession(sessionId));
+      this.attachedSessions.delete(sessionId);
+      this.dispatch({ type: "session.closed", sessionId });
+      if (this.state.activeSessionId === sessionId) {
+        ++this.selectionGeneration;
+        this.dispatch({ type: "session.selected", sessionId: undefined });
+        this.settledActiveSessionId = undefined;
+        this.options.onThreadIdChange?.(undefined);
+      }
+      return;
+    }
     if (!hasAgentCapability(this.state.capabilities, "close")) {
       throw new AcpCapabilityError("session/close");
     }
@@ -660,6 +1011,7 @@ export class AcpThreadController {
 
   /** Sends one serialized ACP prompt turn and records its lifecycle. */
   async prompt(sessionId: string, prompt: ContentBlock[]): Promise<PromptResponse> {
+    this.assertV1Protocol("prompt lifecycle");
     this.assertSessionWritable(sessionId);
     if (!this.attachedSessions.has(sessionId)) {
       throw new AcpError(
@@ -689,6 +1041,7 @@ export class AcpThreadController {
 
   /** Serializes and sends an assistant-ui user message with optimistic projection. */
   async sendMessage(message: AppendMessage): Promise<void> {
+    this.assertV1Protocol("prompt lifecycle");
     const sessionId = this.state.activeSessionId ?? (await this.prepareSession());
     this.assertSessionWritable(sessionId);
     const prompt = serializeAppendMessage(message, this.state.capabilities);
@@ -812,6 +1165,7 @@ export class AcpThreadController {
 
   /** Cancels pending permissions and the active prompt turn for a session. */
   async cancel(sessionId: string): Promise<void> {
+    this.assertV1Protocol("prompt cancellation");
     this.dispatch({ type: "session.cancel_started", sessionId });
     await this.cancelPendingPermissions(sessionId);
     await this.requireConnection().cancel(sessionId);
@@ -827,6 +1181,7 @@ export class AcpThreadController {
 
   /** Changes a session mode when modes were advertised by the agent. */
   async setMode(sessionId: string, modeId: string): Promise<void> {
+    this.assertV1Protocol("session modes");
     this.assertSessionWritable(sessionId);
     if (!this.state.sessions[sessionId]?.modes) {
       throw new AcpCapabilityError("session/set_mode");
@@ -842,6 +1197,7 @@ export class AcpThreadController {
     configId: string,
     value: string | boolean,
   ): Promise<void> {
+    this.assertV1Protocol("session configuration options");
     this.assertSessionWritable(sessionId);
     if (!this.state.sessions[sessionId]?.configOptions.some((option) => option.id === configId)) {
       throw new AcpCapabilityError("session/set_config_option");
@@ -869,6 +1225,37 @@ export class AcpThreadController {
         ? `ACP session '${sessionId}' is read-only: ${access.reason}.`
         : `ACP session '${sessionId}' is read-only.`,
     );
+  }
+
+  private assertV1Protocol(operation: string): void {
+    if (this.state.protocolVersion === 2) {
+      throw new AcpError(
+        "ACP_V2_UNSUPPORTED_OPERATION",
+        `ACP v2 ${operation} is not implemented in this phase.`,
+      );
+    }
+  }
+
+  private assertV2SessionsSupported(): void {
+    if (
+      this.state.protocolVersion === 2 &&
+      this.state.v2?.initializeResponse.capabilities?.session == null
+    ) {
+      throw new AcpCapabilityError("ACP v2 sessions");
+    }
+  }
+
+  private requireV2Connection(): AcpV2ClientConnection {
+    if (!this.v2Connection || this.v2Connection.signal.aborted) {
+      throw new AcpError("ACP_DISCONNECTED", "ACP v2 connection is not ready.");
+    }
+    if (this.state.connectionStatus === "auth-required") {
+      throw new AcpError(
+        "ACP_V2_UNSUPPORTED_OPERATION",
+        "ACP v2 authentication is not implemented in this phase.",
+      );
+    }
+    return this.v2Connection;
   }
 
   private waitForPermission(
@@ -910,6 +1297,7 @@ export class AcpThreadController {
 
   /** Resolves a pending permission, or cancels it when optionId is omitted. */
   async replyToPermission(sessionId: string, toolCallId: string, optionId?: string): Promise<void> {
+    this.assertV1Protocol("permission requests");
     const key = `${sessionId}:${toolCallId}`;
     const waiter = this.permissionWaiters.get(key);
     if (!waiter) return;
@@ -938,7 +1326,9 @@ export class AcpThreadController {
     ++this.connectionGeneration;
     this.abortController?.abort(reason);
     this.connection?.close(reason);
+    this.v2Connection?.close(reason);
     this.connection = undefined;
+    this.v2Connection = undefined;
     this.attachedSessions.clear();
     this.attachmentPromises.clear();
     this.loadingSessions.clear();
