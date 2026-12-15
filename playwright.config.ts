@@ -10,7 +10,7 @@ export default defineConfig({
     headless: true,
   },
   webServer: {
-    command: "pnpm --dir examples/vite dev --host 127.0.0.1",
+    command: "bun run --cwd examples/vite dev --host 127.0.0.1",
     url: "http://127.0.0.1:4173",
     reuseExistingServer: false,
   },

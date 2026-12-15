@@ -18,9 +18,9 @@
 `@hafbit/react-acp` 首次出现于 npm registry 前无法绑定 package 级 Trusted Publisher，因此只对首版执行一次人工 bootstrap：
 
 ```bash
-pnpm install --frozen-lockfile
-pnpm check
-pnpm release:pack
+bun install --frozen-lockfile
+bun run check
+bun run release:pack
 npm login
 npm publish ./release-artifacts/hafbit-react-acp-0.1.0.tgz --access public --tag latest
 ```
@@ -73,7 +73,7 @@ gh workflow run publish.yml \
 git switch latest
 git pull --ff-only
 git switch -c release/v0.2.0
-pnpm release:version 0.2.0
+bun run release:version 0.2.0
 git add package.json jsr.json
 git commit -m "release: v0.2.0"
 git push -u origin release/v0.2.0

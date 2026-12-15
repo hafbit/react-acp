@@ -12,7 +12,7 @@ import { formatReleaseSource } from "./release-format.mjs";
 
 const input = process.argv[2];
 if (!input || process.argv.length !== 3) {
-  console.error("Usage: pnpm release:version <X.Y.Z|X.Y.Z-alpha.N|X.Y.Z-beta.N|X.Y.Z-rc.N>");
+  console.error("Usage: bun run release:version <X.Y.Z|X.Y.Z-alpha.N|X.Y.Z-beta.N|X.Y.Z-rc.N>");
   process.exit(1);
 }
 

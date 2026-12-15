@@ -16,8 +16,8 @@ try {
   const { npmManifest: sourceManifest } = assertReleaseManifests();
   rmSync(artifactDir, { recursive: true, force: true });
   mkdirSync(artifactDir, { recursive: true });
-  run("pnpm", ["build"]);
-  run("pnpm", ["pack", "--pack-destination", artifactDir]);
+  run("bun", ["run", "build"]);
+  run("npm", ["pack", "--pack-destination", artifactDir]);
 
   const tarballs = readdirSync(artifactDir)
     .filter((file) => file.endsWith(".tgz"))

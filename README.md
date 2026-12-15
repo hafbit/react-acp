@@ -9,14 +9,14 @@
 从 npm 安装：
 
 ```bash
-pnpm add @hafbit/react-acp @assistant-ui/react react
+bun add @hafbit/react-acp @assistant-ui/react react
 ```
 
 或从 [JSR](https://jsr.io/@hafbit/react-acp) 安装同一版本的 TypeScript
 源码包：
 
 ```bash
-pnpm add jsr:@hafbit/react-acp @assistant-ui/react react
+bun add jsr:@hafbit/react-acp @assistant-ui/react react
 ```
 
 ## 最小用法
@@ -87,8 +87,8 @@ import { AcpPermissionList } from "@hafbit/react-acp/primitives";
 完整可控示例位于 `examples/vite`：
 
 ```bash
-pnpm install
-pnpm --dir examples/vite dev
+bun install
+bun run --cwd examples/vite dev
 ```
 
 ## English
@@ -104,14 +104,14 @@ The package exposes three entrypoints: the default React runtime and hooks,
 Install and use the same minimal provider API:
 
 ```bash
-pnpm add @hafbit/react-acp @assistant-ui/react react
+bun add @hafbit/react-acp @assistant-ui/react react
 ```
 
 The same TypeScript source package is also published on
 [JSR](https://jsr.io/@hafbit/react-acp):
 
 ```bash
-pnpm add jsr:@hafbit/react-acp @assistant-ui/react react
+bun add jsr:@hafbit/react-acp @assistant-ui/react react
 ```
 
 ```tsx

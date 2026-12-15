@@ -36,16 +36,13 @@ jobs:
       - name: Fetch protected release branch
         run: git fetch --no-tags origin latest:refs/remotes/origin/latest
 
-      - name: Enable pnpm
-        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
-        with:
-          version: 10.15.1
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
 
       - name: Set up Node.js and npm registry
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with:
           node-version: 24
-          cache: pnpm
           registry-url: https://registry.npmjs.org/
 
       - name: Set up Deno
@@ -64,9 +61,9 @@ jobs:
           REPAIR_SOURCE_REF: ${{ inputs.source_ref }}
         run: |
           if test "$GITHUB_EVENT_NAME" = "push"; then
-            pnpm release:check "$GITHUB_REF_NAME"
+            bun run release:check "$GITHUB_REF_NAME"
           else
-            pnpm release:jsr-repair-check "$REPAIR_VERSION" "$REPAIR_SOURCE_REF"
+            bun run release:jsr-repair-check "$REPAIR_VERSION" "$REPAIR_SOURCE_REF"
           fi
 
       - name: Verify npm source version for JSR repair
@@ -80,16 +77,16 @@ jobs:
           echo "Verified npm source version @hafbit/react-acp@${VERSION}."
 
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+        run: bun install --frozen-lockfile
 
       - name: Install Playwright Chrome
-        run: pnpm exec playwright install --with-deps chrome
+        run: bunx playwright install --with-deps chrome
 
       - name: Run complete verification
-        run: pnpm check
+        run: bun run check
 
       - name: Build and validate npm release tarball
-        run: pnpm release:pack
+        run: bun run release:pack
 
       - name: Upload npm release tarball
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -176,7 +173,7 @@ jobs:
             >/dev/null 2>&1; then
             echo "@hafbit/react-acp@${VERSION} already exists on JSR; skipping publish."
           else
-            pnpm exec jsr publish
+            bunx jsr publish
           fi
 
       - name: Verify JSR registry state

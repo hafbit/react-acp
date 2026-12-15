@@ -6,7 +6,7 @@ const sourceRef = process.argv[3];
 
 try {
   if (!versionInput || !sourceRef || process.argv.length !== 4) {
-    throw new Error("Usage: pnpm release:jsr-repair-check <version> <source_ref>");
+    throw new Error("Usage: bun run release:jsr-repair-check <version> <source_ref>");
   }
   const release = parseReleaseVersion(versionInput);
   assertReleaseManifests(release.version);
