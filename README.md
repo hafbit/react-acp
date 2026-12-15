@@ -2,7 +2,7 @@
 
 `react-acp` 将 [Agent Client Protocol (ACP)](https://agentclientprotocol.com/) 会话投影为 [assistant-ui](https://www.assistant-ui.com/) runtime。ACP session 是线程权威来源；消息、推理、工具调用、权限、计划、模式、配置与用量由协议事件驱动。
 
-> 当前状态：`0.1.2` 开发版。兼容承诺覆盖官方 TypeScript SDK 标记为稳定的 ACP v1 API；实验 API 与 ACP v2 Draft 不在承诺范围内。
+> 当前状态：ACP v1 默认启用；ACP v2 Preview 为显式 opt-in，并使用官方 TypeScript SDK `2.15.0` 的 experimental v2 API。v2 API 仍可能随 SDK 版本发生不兼容变化。
 
 ## 安装
 
@@ -44,7 +44,21 @@ export function AcpProvider({ children }: { children: React.ReactNode }) {
 
 `connection`、`workspace`、`clientServices`、`clientCapabilities` 和 `clientInfo` 是 Provider 的身份配置。切换 Agent 或 Workspace 时用 React `key` 重建 Provider；`threadId` 是标准受控属性，`onError`、`onThreadIdChange` 等回调可动态更新：
 
-ACP v1 remains the default. Opt into v2 initialization and session lifecycle with `protocolVersion: 2`; v1-only agents are retried on a fresh v1 connection after negotiation. `v2ClientCapabilities` controls the capabilities advertised by the v2 client. This phase retains raw v2 session notifications but does not yet project them into assistant-ui. Authentication, prompt turns, permissions, terminals, session modes/configuration and v2 MCP server configuration report an unsupported-operation error.
+ACP v1 remains the default. To opt into v2, provide both SDK stream types so a v1 agent can be retried on a fresh connection:
+
+```tsx
+const runtime = useAcpRuntime({
+  protocolVersion: 2,
+  connection: {
+    type: "stream",
+    createStream: ({ signal }) => createV1SdkStream(signal),
+    createV2Stream: ({ signal }) => createV2SdkStream(signal),
+  },
+  workspace: { cwd: "/absolute/project/path" },
+});
+```
+
+V2 creates, lists, resumes, closes and deletes sessions when the agent advertises deletion. Prompt calls resolve when a user message is inserted; `state_update` tracks ongoing execution independently. Native v2 messages, tool calls, plans, configuration, usage, terminals, subagents and unknown notifications remain in v2-shaped state and project into assistant-ui. The default composer currently serializes text only. Permission requests can use the built-in permission primitive; applications own elicitation UI. ACP v2 modes, v2 MCP server setup, non-text composer input, and v2 host filesystem/terminal services remain unsupported and return explicit errors where applicable. See the [external host example](./docs/external-host-adapter.md) for connection and ownership guidance.
 
 ```tsx
 function AgentRuntime({ agent, workspace, children }: Props) {
@@ -80,7 +94,8 @@ import { AcpPermissionList } from "@hafbit/react-acp/primitives";
 
 - [需求基线](./docs/requirements.md)
 - [架构设计](./docs/architecture.md)
-- [ACP v1 能力矩阵](./docs/protocol-capability-matrix.md)
+- [ACP v1/v2 能力矩阵](./docs/protocol-capability-matrix.md)
+- [外部执行宿主集成](./docs/external-host-adapter.md)
 - [Codex/OpenCode 人工 smoke](./docs/manual-smoke.md)
 - [版本发布与 npm OIDC](./docs/releasing.md)
 
@@ -93,9 +108,9 @@ bun run --cwd examples/vite dev
 
 ## English
 
-`react-acp` is a transport-agnostic ACP v1 runtime adapter for assistant-ui. It projects ACP sessions, messages, reasoning, tools, permissions, plans, modes, config options, and usage into assistant-ui state while preserving raw ACP metadata.
+`react-acp` is a version-aware ACP v1 and v2 Preview runtime adapter for assistant-ui. V1 remains the default. V2 uses the official TypeScript SDK's experimental v2 entrypoint, keeps its state and notifications in native v2 types, and projects supported messages, tools, plans, and session data into assistant-ui.
 
-The package does not launch agents, provide a gateway, persist sessions, or grant filesystem/terminal access. Applications inject either an ACP `Stream` factory or an `AcpClientAdapter`.
+The package does not launch agents, provide a gateway, persist sessions, or grant filesystem/terminal access. Applications inject an ACP v1 stream, a versioned stream pair for fallback, a v2 wire stream, or the existing v1 `AcpClientAdapter`.
 
 The package exposes three entrypoints: the default React runtime and hooks,
 `@hafbit/react-acp/core` for headless integration, and

@@ -14,6 +14,30 @@ import {
 
 type DivProps = ComponentPropsWithoutRef<"div">;
 
+const v2PermissionOptions = (request: unknown): { optionId: string; name: string }[] => {
+  if (typeof request !== "object" || request === null || !("options" in request)) return [];
+  const options: unknown = request.options;
+  if (!Array.isArray(options)) return [];
+  return options.flatMap((option: unknown) => {
+    if (typeof option !== "object" || option === null) return [];
+    if (
+      !("optionId" in option) ||
+      typeof option.optionId !== "string" ||
+      !("name" in option) ||
+      typeof option.name !== "string"
+    )
+      return [];
+    return [{ optionId: option.optionId, name: option.name }];
+  });
+};
+
+const v2PermissionTitle = (request: unknown): string => {
+  if (typeof request !== "object" || request === null || !("title" in request)) {
+    return "Agent permission";
+  }
+  return typeof request.title === "string" ? request.title : "Agent permission";
+};
+
 /**
  * Renders advertised authentication methods as buttons.
  * Returns `null` when authentication is not required.
@@ -24,11 +48,14 @@ export function AcpAuthMethods({ children, ...props }: DivProps): ReactElement |
   return (
     <div {...props}>
       {children}
-      {auth.methods.map((method) => (
-        <button type="button" key={method.id} onClick={() => void auth.authenticate(method.id)}>
-          {method.name}
-        </button>
-      ))}
+      {auth.methods.map((method) => {
+        const methodId = "methodId" in method ? method.methodId : method.id;
+        return (
+          <button type="button" key={methodId} onClick={() => void auth.authenticate(methodId)}>
+            {method.name}
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -39,7 +66,12 @@ export function AcpAuthMethods({ children, ...props }: DivProps): ReactElement |
  */
 export function AcpPermissionList({ children, ...props }: DivProps): ReactElement | null {
   const { pending, reply } = useAcpPermissions();
-  if (!pending.length) return null;
+  const extras = useAcpRuntimeExtras();
+  const v2Pending =
+    extras.state.v2?.pendingInteractions.filter(
+      (interaction) => interaction.kind === "permission",
+    ) ?? [];
+  if (!pending.length && !v2Pending.length) return null;
   return (
     <div {...props}>
       {children}
@@ -60,6 +92,28 @@ export function AcpPermissionList({ children, ...props }: DivProps): ReactElemen
           </button>
         </fieldset>
       ))}
+      {v2Pending.map((interaction) => {
+        const requestId = interaction.requestId;
+        const options = v2PermissionOptions(interaction.request);
+        if (requestId === null || options.length === 0) return null;
+        return (
+          <fieldset key={`v2-${requestId}`}>
+            <legend>{v2PermissionTitle(interaction.request)}</legend>
+            {options.map((option) => (
+              <button
+                type="button"
+                key={option.optionId}
+                onClick={() => extras.replyToV2Permission(requestId, option.optionId)}
+              >
+                {option.name}
+              </button>
+            ))}
+            <button type="button" onClick={() => extras.replyToV2Permission(requestId)}>
+              Cancel
+            </button>
+          </fieldset>
+        );
+      })}
     </div>
   );
 }

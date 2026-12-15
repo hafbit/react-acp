@@ -1,6 +1,7 @@
 import { ExportedMessageRepository } from "@assistant-ui/react";
 import type { ContentBlock, PermissionOptionKind, ToolCallContent } from "@agentclientprotocol/sdk";
 import { errorMessage } from "./internal-errors";
+import type * as AcpV2 from "@agentclientprotocol/sdk/experimental/v2";
 import type {
   AcpMessagePiece,
   AcpMessageRecord,
@@ -9,6 +10,7 @@ import type {
   AcpSessionState,
   AcpThreadState,
   AcpToolCallRecord,
+  AcpV2SessionState,
 } from "./types";
 
 type ProjectedPart = Exclude<AcpProjectedMessage["content"], string>[number];
@@ -488,4 +490,181 @@ export function projectAcpThreadRepository(
 ): ExportedMessageRepository {
   if (!sessionId) return ExportedMessageRepository.fromArray([]);
   return projectAcpSessionRepository(state.sessions[sessionId], extensions);
+}
+
+const projectV2Content = (content: AcpV2.ContentBlock): ProjectedPart => {
+  const block = content as { type: string; [key: string]: unknown };
+  switch (block.type) {
+    case "text":
+      return typeof block.text === "string"
+        ? { type: "text", text: block.text }
+        : dataPart("acp-v2-content", content);
+    case "image":
+      return {
+        type: "image",
+        image:
+          typeof block.uri === "string"
+            ? block.uri
+            : typeof block.data === "string" && typeof block.mimeType === "string"
+              ? toDataUrl(block.mimeType, block.data)
+              : "",
+      };
+    case "audio":
+      return typeof block.data === "string" && typeof block.mimeType === "string"
+        ? { type: "file", filename: "audio", data: block.data, mimeType: block.mimeType }
+        : dataPart("acp-v2-content", content);
+    case "resource_link":
+      return typeof block.uri === "string" && /^https?:\/\//i.test(block.uri)
+        ? {
+            type: "source",
+            sourceType: "url",
+            id: block.uri,
+            url: block.uri,
+            title:
+              typeof block.title === "string"
+                ? block.title
+                : typeof block.name === "string"
+                  ? block.name
+                  : block.uri,
+          }
+        : dataPart("acp-v2-resource-link", content);
+    case "resource": {
+      const resource = block.resource;
+      if (typeof resource !== "object" || resource === null)
+        return dataPart("acp-v2-resource", content);
+      const resourceBlock = resource as Record<string, unknown>;
+      return typeof resourceBlock.blob === "string"
+        ? {
+            type: "file",
+            filename: typeof resourceBlock.uri === "string" ? resourceBlock.uri : "resource",
+            data: resourceBlock.blob,
+            mimeType:
+              typeof resourceBlock.mimeType === "string"
+                ? resourceBlock.mimeType
+                : "application/octet-stream",
+          }
+        : dataPart("acp-v2-resource", content);
+    }
+    default:
+      return dataPart("acp-v2-content", content);
+  }
+};
+
+/** Projects ACP v2 state while retaining v2 identifiers and notification metadata. */
+export function projectAcpV2SessionMessages(
+  session: AcpV2SessionState | undefined,
+): AcpProjectedMessage[] {
+  if (!session) return [];
+  const messages: AcpProjectedMessage[] = [];
+  const projectedMessageIds = new Set<string>();
+  const projectMessage = (record: AcpV2SessionState["messages"][number]) => {
+    const content: ProjectedPart[] = record.content.map((item) => {
+      const block = item as { type: string; [key: string]: unknown };
+      return record.role === "thought" && block.type === "text" && typeof block.text === "string"
+        ? { type: "reasoning", text: block.text }
+        : projectV2Content(item);
+    });
+    projectedMessageIds.add(record.messageId);
+    const foreground = session.foreground as { state: string; stopReason?: unknown };
+    const messageStatus =
+      foreground.state === "idle" && foreground.stopReason === "end_turn"
+        ? { type: "complete" as const, reason: "stop" as const }
+        : foreground.state === "idle" && foreground.stopReason === "cancelled"
+          ? { type: "incomplete" as const, reason: "cancelled" as const }
+          : foreground.state === "idle" && foreground.stopReason === "error"
+            ? { type: "incomplete" as const, reason: "error" as const }
+            : { type: "running" as const };
+    messages.push({
+      id: record.messageId,
+      role: record.role === "user" ? "user" : "assistant",
+      createdAt: new Date(0),
+      content,
+      ...(record.role === "assistant" || record.role === "thought"
+        ? { status: messageStatus }
+        : {}),
+      metadata: {
+        custom: {
+          acp: {
+            protocolVersion: 2,
+            sessionId: session.sessionId,
+            messageId: record.messageId,
+            role: record.role,
+            metadata: record.metadata,
+            notifications: record.rawNotifications,
+          },
+        },
+      },
+    });
+  };
+  const projectToolMessage = (toolCallId: string) => {
+    const tool = session.tools[toolCallId];
+    if (!tool) return;
+    const value = tool.value;
+    const args = normalizeObject(value.rawInput);
+    const status = value.status;
+    const output =
+      value.rawOutput ??
+      (status === "completed" || status === "failed" ? value.content : undefined);
+    const part = {
+      type: "tool-call" as const,
+      toolCallId,
+      toolName: `acp:${value.kind ?? "other"}`,
+      args: args as never,
+      argsText: JSON.stringify(args),
+      ...(output !== undefined ? { result: output } : {}),
+      ...(status === "failed" ? { isError: true } : {}),
+      artifact: { acp: { protocolVersion: 2, ...value, rawNotifications: tool.rawNotifications } },
+    } satisfies ProjectedPart;
+    messages.push({
+      id: `acp-v2-tool:${toolCallId}`,
+      role: "assistant",
+      createdAt: new Date(0),
+      content: [part],
+      status:
+        status === "pending" || status === "in_progress" || status === "paused"
+          ? { type: "running" }
+          : { type: "complete", reason: "stop" },
+      metadata: {
+        custom: { acp: { protocolVersion: 2, sessionId: session.sessionId, toolCallId } },
+      },
+    });
+  };
+
+  for (const item of session.timeline) {
+    if (item.type === "message") {
+      const record = session.messages.find((message) => message.messageId === item.id);
+      if (record) projectMessage(record);
+    } else projectToolMessage(item.id);
+  }
+  for (const record of session.messages) {
+    if (!projectedMessageIds.has(record.messageId)) projectMessage(record);
+  }
+  const extraParts: ProjectedPart[] = [
+    ...Object.values(session.plans).map((plan) => dataPart("acp-v2-plan", plan)),
+    ...Object.values(session.terminals).map((terminal) => dataPart("acp-v2-terminal", terminal)),
+    ...Object.entries(session.terminalOutputChunks).map(([terminalId, chunks]) =>
+      dataPart("acp-v2-terminal-output", { terminalId, chunks }),
+    ),
+    ...Object.values(session.subagents).map((subagent) => dataPart("acp-v2-subagent", subagent)),
+    ...Object.values(session.sessionMessages).map((message) =>
+      dataPart("acp-v2-session-message", message),
+    ),
+  ];
+  if (extraParts.length) {
+    messages.push({
+      id: `acp-v2-state:${session.sessionId}`,
+      role: "assistant",
+      createdAt: new Date(0),
+      content: extraParts,
+      metadata: { custom: { acp: { protocolVersion: 2, sessionId: session.sessionId } } },
+    });
+  }
+  return messages;
+}
+
+/** Projects a v2 session repository without adapting v2 protocol records to v1. */
+export function projectAcpV2SessionRepository(
+  session: AcpV2SessionState | undefined,
+): ExportedMessageRepository {
+  return ExportedMessageRepository.fromArray(projectAcpV2SessionMessages(session));
 }

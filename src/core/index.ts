@@ -8,6 +8,7 @@
 export * from "./errors";
 export * from "./types";
 export * from "./state";
+export * from "./state-v2";
 export * from "./projection";
 export * from "./serialize";
 export * from "./sdk-adapter";

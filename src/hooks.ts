@@ -51,7 +51,10 @@ export const useAcpAuth = (): AcpAuthHookState => {
   const extras = acpExtras.use((value) => value, undefined);
   return useMemo(
     () => ({
-      methods: extras?.state.authMethods ?? [],
+      methods:
+        extras?.state.protocolVersion === 2
+          ? (extras.state.v2?.initializeResponse.authMethods ?? [])
+          : (extras?.state.authMethods ?? []),
       required: extras?.state.connectionStatus === "auth-required",
       authenticate:
         extras?.authenticate ??

@@ -9,6 +9,7 @@ import {
   useAcpRuntimeExtras,
 } from "@hafbit/react-acp";
 import { MockAcpAdapter } from "./mock-adapter";
+import { createMockV2Stream } from "./mock-v2-agent";
 import "./style.css";
 
 function SessionList() {
@@ -22,7 +23,9 @@ function SessionList() {
           data-active={id === extras.state.activeSessionId}
           onClick={() => void extras.selectSession(id)}
         >
-          {extras.state.sessions[id]?.info?.title ?? id}
+          {extras.state.sessions[id]?.info?.title ??
+            extras.state.v2?.sessionStates[id]?.info?.title ??
+            id}
         </button>
       ))}
     </aside>
@@ -34,7 +37,7 @@ function ConnectionStatus() {
   return <output data-testid="connection">{connection.status}</output>;
 }
 
-function Workbench({ adapter }: { adapter: MockAcpAdapter }) {
+function Workbench({ adapter, version }: { adapter: MockAcpAdapter; version: 1 | 2 }) {
   const extras = useAcpRuntimeExtras();
   return (
     <main>
@@ -42,12 +45,14 @@ function Workbench({ adapter }: { adapter: MockAcpAdapter }) {
       <section>
         <header>
           <ConnectionStatus />
-          <button onClick={() => adapter.dropConnection()}>Drop connection</button>
+          {version === 1 ? (
+            <button onClick={() => adapter.dropConnection()}>Drop connection</button>
+          ) : null}
           <button onClick={() => void extras.reconnect()}>Reconnect</button>
-          <AcpModeSelect aria-label="Mode" />
-          <AcpConfigOptions />
+          {version === 1 ? <AcpModeSelect aria-label="Mode" /> : null}
+          {version === 1 ? <AcpConfigOptions /> : null}
         </header>
-        <AcpPlan />
+        {version === 1 ? <AcpPlan /> : null}
         <ThreadPrimitive.Root>
           <ThreadPrimitive.Viewport>
             <ThreadPrimitive.Messages>
@@ -71,17 +76,46 @@ function Workbench({ adapter }: { adapter: MockAcpAdapter }) {
 }
 
 export function App() {
+  const [version, setVersion] = useState<1 | 2>(1);
+  return (
+    <>
+      <label className="protocol-picker">
+        Protocol
+        <select
+          value={version}
+          onChange={(event) => setVersion(Number(event.currentTarget.value) as 1 | 2)}
+        >
+          <option value={1}>ACP v1</option>
+          <option value={2}>ACP v2 Preview</option>
+        </select>
+      </label>
+      <RuntimeWorkbench key={version} version={version} />
+    </>
+  );
+}
+
+function RuntimeWorkbench({ version }: { version: 1 | 2 }) {
   const adapter = useMemo(() => new MockAcpAdapter(), []);
-  const [threadId, setThreadId] = useState<string | undefined>("demo-1");
+  const [threadId, setThreadId] = useState<string | undefined>(
+    version === 1 ? "demo-1" : undefined,
+  );
+  const connection = useMemo(
+    () =>
+      version === 1
+        ? ({ type: "adapter" as const, adapter } as const)
+        : ({ type: "v2-stream" as const, createV2Stream: () => createMockV2Stream() } as const),
+    [adapter, version],
+  );
   const runtime = useAcpRuntime({
-    connection: { type: "adapter", adapter },
+    connection,
     workspace: { cwd: "/mock" },
+    protocolVersion: version,
     threadId,
     onThreadIdChange: setThreadId,
   });
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      <Workbench adapter={adapter} />
+      <Workbench adapter={adapter} version={version} />
     </AssistantRuntimeProvider>
   );
 }
